@@ -1,0 +1,92 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+model Device {
+  deviceId    String   @id @default(dbgenerated("gen_random_uuid()")) @map("device_id") @db.Uuid
+  name        String
+  locationLat Float?   @map("location_lat")
+  locationLng Float?   @map("location_lng")
+  apiKeyHash  String   @map("api_key_hash")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  events Event[]
+
+  @@map("devices")
+}
+
+model Species {
+  speciesId      Int    @id @default(autoincrement()) @map("species_id")
+  commonName     String @map("common_name")
+  scientificName String @unique @map("scientific_name")
+
+  detections Detection[]
+
+  @@map("species")
+}
+
+model Event {
+  eventId             String   @id @map("event_id") @db.Uuid   // generated on the Pi, not by the DB
+  deviceId            String   @map("device_id") @db.Uuid
+  timestampUtc        DateTime @map("timestamp_utc") @db.Timestamptz
+  segmentDurationSec  Float    @map("segment_duration_sec")
+  clipUrl             String?  @map("clip_url")
+  topPrediction       String?  @map("top_prediction")
+  inferenceLatencyMs  Int?     @map("inference_latency_ms")
+  cpuUsagePct         Float?   @map("cpu_usage_pct")
+  memoryUsageMb       Float?   @map("memory_usage_mb")
+  batteryPct          Float?   @map("battery_pct")
+  powerSource         String?  @map("power_source")
+
+  // Habitat health indicators — computed on the Pi from the raw audio
+  // segment (spectral/energy analysis), not from the species detections
+  // above. All four are per-segment snapshots; windowed averages and the
+  // stability metric are derived server-side in /api/stats/aggregate.
+  //
+  //   biologicalActivityRatio: fraction (0-1) of segment energy that is
+  //     biophony (birds, insects, amphibians, etc.) vs. the whole segment.
+  //   birdActivityRatio: fraction (0-1) of segment energy specifically
+  //     attributable to bird vocalizations. Subset of biologicalActivityRatio.
+  //   anthropogenicNoiseRatio: fraction (0-1) of segment energy that is
+  //     anthropophony (traffic, machinery, voices, etc.).
+  //   biologicalHealthScore: composite 0-100 score the Pi derives from the
+  //     three ratios above plus species diversity in the segment — a single
+  //     at-a-glance number for the station panel gauge.
+  biologicalActivityRatio Float? @map("biological_activity_ratio") //
+  birdActivityRatio       Float? @map("bird_activity_ratio")
+  anthropogenicNoiseRatio Float? @map("anthropogenic_noise_ratio")
+  biologicalHealthScore   Float? @map("biological_health_score")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  device     Device      @relation(fields: [deviceId], references: [deviceId])
+  detections Detection[]
+
+  @@index([deviceId, timestampUtc], name: "idx_events_device_time")
+  @@map("events")
+}
+
+model Detection {
+  id         BigInt @id @default(autoincrement())
+  eventId    String @map("event_id") @db.Uuid
+  speciesId  Int    @map("species_id")
+  confidence Float
+
+  event   Event   @relation(fields: [eventId], references: [eventId], onDelete: Cascade)
+  species Species @relation(fields: [speciesId], references: [speciesId])
+
+  @@index([eventId], name: "idx_detections_event")
+  @@index([speciesId], name: "idx_detections_species")
+  @@map("detections")
+}
