@@ -135,3 +135,121 @@ devicesRouter.get("/status", async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch device status" });
   }
 });
+
+// POST /api/devices/register — a Pi registers itself before it sends events.
+// Events from an unregistered device are refused (404 from POST /api/events),
+// so the Pi calls this once at start-up and again if it ever gets that 404.
+//
+// Body (JSON, every field optional):
+//   device_id     UUID the Pi made for itself. Omit it and the server makes one
+//                 and returns it (the Pi must then keep it).
+//   name          station name shown on the dashboard (max 100 characters)
+//   location_lat  -90..90
+//   location_lng  -180..180
+//
+// Safe to call again: an existing device answers 200 "already_registered"
+// (and its name / location are updated if given); a new one answers 201.
+// There are no API keys in this deployment, so api_key_hash holds a marker.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NAME_MAX = 100;
+const DEVICE_FIELDS = {
+  deviceId: true,
+  name: true,
+  locationLat: true,
+  locationLng: true,
+  createdAt: true,
+} as const;
+
+function formatDevice(d: {
+  deviceId: string;
+  name: string;
+  locationLat: number | null;
+  locationLng: number | null;
+  createdAt: Date;
+}) {
+  return {
+    device_id: d.deviceId,
+    name: d.name,
+    location_lat: d.locationLat,
+    location_lng: d.locationLng,
+    created_at: d.createdAt,
+  };
+}
+
+function badCoordinate(v: unknown, limit: number): boolean {
+  return v != null && (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > limit);
+}
+
+devicesRouter.post("/register", async (req, res) => {
+  const body = req.body ?? {};
+  const deviceId: string | undefined = body.device_id ?? undefined;
+
+  if (deviceId !== undefined && (typeof deviceId !== "string" || !UUID_RE.test(deviceId))) {
+    console.warn("POST /api/devices/register failed: device_id is not a UUID", { device_id: deviceId });
+    return res.status(400).json({ error: "device_id must be a UUID" });
+  }
+
+  let name: string | undefined;
+  if (body.name != null) {
+    if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > NAME_MAX) {
+      console.warn("POST /api/devices/register failed: invalid name", { device_id: deviceId });
+      return res
+        .status(400)
+        .json({ error: `name must be a non-empty string of at most ${NAME_MAX} characters` });
+    }
+    name = body.name.trim();
+  }
+
+  if (badCoordinate(body.location_lat, 90) || badCoordinate(body.location_lng, 180)) {
+    console.warn("POST /api/devices/register failed: invalid location", { device_id: deviceId });
+    return res
+      .status(400)
+      .json({ error: "location_lat must be between -90 and 90, location_lng between -180 and 180" });
+  }
+  const location = {
+    ...(typeof body.location_lat === "number" ? { locationLat: body.location_lat } : {}),
+    ...(typeof body.location_lng === "number" ? { locationLng: body.location_lng } : {}),
+  };
+
+  try {
+    if (deviceId) {
+      const existing = await prisma.device.findUnique({
+        where: { deviceId },
+        select: DEVICE_FIELDS,
+      });
+      if (existing) {
+        const changes = { ...(name ? { name } : {}), ...location };
+        const device = Object.keys(changes).length
+          ? await prisma.device.update({ where: { deviceId }, data: changes, select: DEVICE_FIELDS })
+          : existing;
+        console.log("POST /api/devices/register: already registered", {
+          device_id: deviceId,
+          updated: Object.keys(changes),
+        });
+        return res.status(200).json({ status: "already_registered", ...formatDevice(device) });
+      }
+    }
+
+    const device = await prisma.device.create({
+      data: {
+        ...(deviceId ? { deviceId } : {}),
+        name: name ?? (deviceId ? `Pi ${deviceId.slice(0, 8)}` : "Bird station"),
+        apiKeyHash: "none",
+        ...location,
+      },
+      select: DEVICE_FIELDS,
+    });
+    console.log("POST /api/devices/register: new device", {
+      device_id: device.deviceId,
+      name: device.name,
+    });
+    return res.status(201).json({ status: "registered", ...formatDevice(device) });
+  } catch (err: any) {
+    // Two registrations racing: the other one created it first.
+    if (err.code === "P2002" && deviceId) {
+      return res.status(200).json({ status: "already_registered", device_id: deviceId });
+    }
+    console.error("POST /api/devices/register failed", { device_id: deviceId, error: err });
+    return res.status(500).json({ error: "Failed to register device" });
+  }
+});
