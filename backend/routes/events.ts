@@ -66,11 +66,17 @@ function validateHabitatMetrics(m: any): boolean {
   );
 }
 
+// events.event_id and devices.device_id are uuid columns: anything else would fail
+// inside Prisma with a 500, so refuse it up front with a 400.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function validateEventBody(body: any): body is EventBody {
   return (
     !!body &&
     typeof body.event_id === "string" &&
+    UUID_RE.test(body.event_id) &&
     typeof body.device_id === "string" &&
+    UUID_RE.test(body.device_id) &&
     typeof body.timestamp_utc === "string" &&
     !Number.isNaN(new Date(body.timestamp_utc).getTime()) &&
     typeof body.segment_duration_sec === "number" &&
@@ -132,9 +138,10 @@ eventsRouter.post("/", async (req: any, res: Response) => {
     return res.status(400).json({ error: "Malformed event payload" });
   }
 
-  // The API key already tells us which device this is — don't trust a
-  // mismatched device_id in the body.
-  if (req.device!.deviceId !== body.device_id) {
+  // If an API-key middleware has identified the device, don't trust a
+  // mismatched device_id in the body. (Nothing sets req.device yet, so this
+  // only applies once such a middleware is added in app.ts.)
+  if (req.device && req.device.deviceId !== body.device_id) {
     console.warn("POST /api/events failed: device mismatch", {
       authenticated_device_id: req.device!.deviceId,
       device_id: body.device_id,
@@ -143,16 +150,46 @@ eventsRouter.post("/", async (req: any, res: Response) => {
     return res.status(403).json({ error: "device_id does not match authenticated device" });
   }
 
-  const existing = await prisma.event.findUnique({
-    where: { eventId: body.event_id },
-    select: { eventId: true },
-  });
-  if (existing) {
-    console.log("POST /api/events duplicate ignored", {
+  // The device must be registered first (POST /api/devices/register):
+  // events.device_id points at a row in devices. An unknown device gets a
+  // clear 404 instead of a foreign-key error, and the Pi registers and
+  // resends. Duplicate check is inside try so a database error can't crash
+  // the process (Express 4 does not catch rejected async handlers).
+  try {
+    const device = await prisma.device.findUnique({
+      where: { deviceId: body.device_id },
+      select: { deviceId: true },
+    });
+    if (!device) {
+      console.warn("POST /api/events failed: device not registered", {
+        device_id: body.device_id,
+        event_id: body.event_id,
+      });
+      return res.status(404).json({
+        error: "Device not registered",
+        register: "POST /api/devices/register",
+        device_id: body.device_id,
+      });
+    }
+
+    const existing = await prisma.event.findUnique({
+      where: { eventId: body.event_id },
+      select: { eventId: true },
+    });
+    if (existing) {
+      console.log("POST /api/events duplicate ignored", {
+        event_id: body.event_id,
+        device_id: body.device_id,
+      });
+      return res.status(409).json({ status: "duplicate", event_id: body.event_id });
+    }
+  } catch (err) {
+    console.error("POST /api/events failed: lookup error", {
       event_id: body.event_id,
       device_id: body.device_id,
+      error: err,
     });
-    return res.status(409).json({ status: "duplicate", event_id: body.event_id });
+    return res.status(500).json({ error: "Failed to store event" });
   }
 
   const topDetection = body.detections.length
@@ -187,7 +224,9 @@ eventsRouter.post("/", async (req: any, res: Response) => {
           segmentDurationSec: body.segment_duration_sec,
           clipUrl: body.clip_url,
           topPrediction: topDetection?.scientific_name,
-          inferenceLatencyMs: metrics.inference_latency_ms,
+          // Int column: a fractional latency would make Prisma throw.
+          inferenceLatencyMs:
+            metrics.inference_latency_ms == null ? undefined : Math.round(metrics.inference_latency_ms),
           cpuUsagePct: metrics.cpu_usage_pct,
           memoryUsageMb: metrics.memory_usage_mb,
           batteryPct: metrics.battery_pct,
@@ -229,6 +268,14 @@ eventsRouter.post("/", async (req: any, res: Response) => {
         device_id: body.device_id,
       });
       return res.status(409).json({ status: "duplicate", event_id: body.event_id });
+    }
+    // The device was deleted between the check above and this write.
+    if (err.code === "P2003") {
+      return res.status(404).json({
+        error: "Device not registered",
+        register: "POST /api/devices/register",
+        device_id: body.device_id,
+      });
     }
     console.error("POST /api/events failed", {
       event_id: body.event_id,
