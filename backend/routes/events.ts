@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { EventEmitter } from "node:events";
-import { prisma } from "../db";
+import prisma from "../db";
 
 export const eventsRouter = Router();
 

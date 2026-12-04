@@ -63,7 +63,7 @@ model Event {
   //   biologicalHealthScore: composite 0-100 score the Pi derives from the
   //     three ratios above plus species diversity in the segment — a single
   //     at-a-glance number for the station panel gauge.
-  biologicalActivityRatio Float? @map("biological_activity_ratio") //
+  biologicalActivityRatio Float? @map("biological_activity_ratio")
   birdActivityRatio       Float? @map("bird_activity_ratio")
   anthropogenicNoiseRatio Float? @map("anthropogenic_noise_ratio")
   biologicalHealthScore   Float? @map("biological_health_score")

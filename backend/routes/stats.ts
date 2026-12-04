@@ -1,6 +1,7 @@
 import { Router } from "express";
-import { prisma } from "../db";
+
 import { meanOf, summarizeStability } from "../lib/habitatMetrics";
+import prisma from "../db";
 
 export const statsRouter = Router();
 
